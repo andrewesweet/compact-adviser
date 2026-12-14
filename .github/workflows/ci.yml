@@ -282,3 +282,47 @@ jobs:
 
       - name: e2e-grok-plugin
         run: npm run test:e2e:grok-plugin
+
+  check-opencode-plugin:
+    name: check-opencode-plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned host versions
+        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .github/host-versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION || '24' }}
+          cache: npm
+          cache-dependency-path: packages/opencode-plugin/package-lock.json
+
+      - name: Install OpenCode plugin development dependencies
+        run: npm --prefix packages/opencode-plugin ci --ignore-scripts
+
+      - name: check-opencode-plugin
+        run: npm run check:opencode-plugin
+
+  e2e-opencode-plugin:
+    name: e2e-opencode-plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Load pinned host versions
+        run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .github/host-versions.env >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION || '24' }}
+
+      - name: Install tmux and pinned OpenCode
+        run: |
+          sudo apt-get update && sudo apt-get install -y tmux
+          npm install -g "@opencode/cli@${OPENCODE_VERSION}"
+
+      - name: e2e-opencode-plugin
+        run: npm run test:e2e:opencode-plugin
