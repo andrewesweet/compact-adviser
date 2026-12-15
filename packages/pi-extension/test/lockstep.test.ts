@@ -4,9 +4,10 @@
  * Judge wording is tuned against the judgment-eval corpus, and a tuning pass
  * that lands in one package but not the others would silently ship different
  * products. These assertions compare what each package actually sends and
- * decides, not how any of the files is written.
+ * decides and verify that OpenCode copies the same policy source.
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import * as claudeDisable from "../../claude-mod/lib/disable.ts";
 import * as claude from "../../claude-mod/lib/judge.ts";
@@ -24,11 +25,37 @@ import * as grok from "../../grok-plugin/lib/judge.ts";
 import * as grokLog from "../../grok-plugin/lib/log.ts";
 import * as grokSnapshot from "../../grok-plugin/lib/snapshot.ts";
 import * as grokState from "../../grok-plugin/lib/state.ts";
+import * as opencodeDisable from "../../opencode-plugin/lib/disable.ts";
+import * as opencode from "../../opencode-plugin/lib/judge.ts";
+import * as opencodeLog from "../../opencode-plugin/lib/log.ts";
+import * as opencodeSnapshot from "../../opencode-plugin/lib/snapshot.ts";
+import * as opencodeState from "../../opencode-plugin/lib/state.ts";
 import * as piContext from "../src/context.ts";
 import * as piDisable from "../src/disable.ts";
 import * as pi from "../src/judge.ts";
 import * as piLog from "../src/log.ts";
 import * as piState from "../src/state.ts";
+
+test("OpenCode policy copies remain byte-identical to Grok", () => {
+  const source = (host: "grok" | "opencode", file: string) =>
+    readFileSync(new URL(`../../${host}-plugin/lib/${file}.ts`, import.meta.url), "utf8");
+  for (const file of ["judge", "disable", "profile"]) {
+    assert.equal(source("opencode", file), source("grok", file), file);
+  }
+  for (const [file, start, end] of [
+    ["snapshot", "interface ShellWord", "function toolPath"],
+    ["state", "export function cooldownReason", "/** Records one completed exchange"],
+    ["log", "export function requestLogId", ""],
+  ] as const) {
+    const region = (text: string) => {
+      const begin = text.indexOf(start);
+      const finish = end ? text.indexOf(end, begin) : text.length;
+      assert.ok(begin >= 0 && finish > begin);
+      return text.slice(begin, finish);
+    };
+    assert.equal(region(source("opencode", file)), region(source("grok", file)), file);
+  }
+});
 
 /** Shaped like a real `snapshot()`, small enough to stay well under the cap. */
 const state = {
@@ -52,7 +79,7 @@ test("every host classifies HTTP 402 as billing without exposing the response bo
       new AbortController().signal,
       (async () => new Response(body, { status: 402 })) as typeof fetch,
     ),
-    ...[claude, codex, grok].map((host) =>
+    ...[claude, codex, grok, opencode].map((host) =>
       host.judge(state, "fixture-key", {
         fetch: async () => ({ status: 402, ok: false, text: body }),
         sleep: () => new Promise(() => {}),
@@ -77,11 +104,12 @@ test("every package sends byte-identical request bodies", () => {
     assert.equal(claude.requestBody(s), pi.requestBody(s));
     assert.equal(codex.requestBody(s), pi.requestBody(s));
     assert.equal(grok.requestBody(s), pi.requestBody(s));
+    assert.equal(opencode.requestBody(s), pi.requestBody(s));
   }
 });
 
 test("the question set and the floor schedule match", () => {
-  for (const other of [claude, codex, grok]) {
+  for (const other of [claude, codex, grok, opencode]) {
     assert.deepEqual(other.QUESTIONS, pi.QUESTIONS);
     assert.equal(other.FLOOR_MAX, pi.FLOOR_MAX);
     assert.equal(other.FLOOR_MIN, pi.FLOOR_MIN);
@@ -138,11 +166,11 @@ test("every package resolves a TYPESAFE_BASE override to the same endpoint", () 
     "https://proxy.example.test/#top",
   ];
   for (const base of bases) {
-    for (const other of [claude, codex, grok]) {
+    for (const other of [claude, codex, grok, opencode]) {
       assert.equal(other.typesafeEndpoint(base), pi.typesafeEndpoint(base), String(base));
     }
   }
-  for (const other of [claude, codex, grok]) {
+  for (const other of [claude, codex, grok, opencode]) {
     assert.equal(other.DEFAULT_BASE, pi.DEFAULT_BASE);
     assert.equal(other.judgeErrorMessage("configuration"), pi.judgeErrorMessage("configuration"));
   }
@@ -171,6 +199,7 @@ test("every package scores and gates the same judgments the same way", () => {
         ["claude", claude],
         ["codex", codex],
         ["grok", grok],
+        ["opencode", opencode],
       ] as const) {
         assert.equal(other.score(judgment), pi.score(judgment));
         for (const usage of [Number.NaN, 0, 0.3, 0.5, 0.7, 0.85, 1]) {
@@ -207,8 +236,9 @@ test("every package parses the same wire response into the same judgment", () =>
   assert.deepEqual(claude.parseJudgment(response), pi.parseJudgment(response));
   assert.deepEqual(codex.parseJudgment(response), pi.parseJudgment(response));
   assert.deepEqual(grok.parseJudgment(response), pi.parseJudgment(response));
+  assert.deepEqual(opencode.parseJudgment(response), pi.parseJudgment(response));
   assert.equal(claude.qualifies(pi.parseJudgment(response), 0.2), true);
-  for (const other of [claude, codex, grok]) {
+  for (const other of [claude, codex, grok, opencode]) {
     assert.equal(
       other.qualifies(pi.parseJudgment(response), 0.2),
       pi.qualifies(pi.parseJudgment(response), 0.2),
@@ -277,6 +307,7 @@ test("every package extracts the same written paths from the same shell commands
     claudeSnapshot.shellWrittenPaths,
     codexRollout.shellWrittenPaths,
     grokSnapshot.shellWrittenPaths,
+    opencodeSnapshot.shellWrittenPaths,
     piContext.shellWrittenPaths,
   ];
   for (const command of commands) {
@@ -371,7 +402,7 @@ test("every package scrubs owned settings fields and known key values the same w
     typesafeApiKey: secret,
     "compact-adviser.typesafeApiKey": secret,
   });
-  for (const other of [claudeSnapshot, codexSnapshot, grokSnapshot]) {
+  for (const other of [claudeSnapshot, codexSnapshot, grokSnapshot, opencodeSnapshot]) {
     assert.deepEqual(other.redact(dump), piContext.redact(dump));
     assert.deepEqual(other.redactOwnedSettings(dump), piContext.redactOwnedSettings(dump));
     assert.deepEqual(
@@ -408,6 +439,7 @@ test("every package writes the same TypeSafe log line shape", () => {
     [claudeLog, claude],
     [codexLog, codex],
     [grokLog, grok],
+    [opencodeLog, opencode],
   ] as const) {
     assert.equal(other.requestLogId(body), piLog.requestLogId(body));
     assert.equal(other.requestLogLine(body, at), piLog.requestLogLine(body, at));
@@ -516,6 +548,12 @@ test("every package applies the same cooldownReason gates", () => {
     }
     const grok = { ...grokState.initialState(c.compacted, c.now), ...c.patch };
     assert.equal(grokState.cooldownReason(grok, c.tokens, c.now), c.reason, `grok ${c.name}`);
+    const opencode = { ...opencodeState.initialState(c.compacted, c.now), ...c.patch };
+    assert.equal(
+      opencodeState.cooldownReason(opencode, c.tokens, c.now),
+      c.reason,
+      `opencode ${c.name}`,
+    );
   }
 });
 
@@ -524,7 +562,7 @@ test("every package reads the same COMPACT_ADVISER_DISABLE values the same way",
   const truthy = ["1", "true", "TRUE", "True", "yes", "YES", "on", "ON", " on ", "\ttrue\n"];
   const falsy = ["0", "false", "no", "off", "", " ", "2", "1 0", "enabled", undefined];
   for (const value of [...truthy, ...falsy]) {
-    for (const other of [claudeDisable, codexDisable, grokDisable]) {
+    for (const other of [claudeDisable, codexDisable, grokDisable, opencodeDisable]) {
       assert.equal(other.DISABLE_ENV, piDisable.DISABLE_ENV);
       assert.equal(
         other.disabledByEnv(value),

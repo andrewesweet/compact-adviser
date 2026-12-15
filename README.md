@@ -30,13 +30,15 @@
 
 It uses [Jev](https://typesafe.ai) to instantly judge whether the current session is likely at a boundary that's safe to compact.
 
-It can give you a hint to run `/compact` - or, on Pi and Claude Code, if you opt in, it can run it for you at the right time automatically. Codex CLI and Grok are hint-only: nothing outside their sessions can trigger `/compact`.
+It can give you a hint to run `/compact` - or, on Pi, Claude Code, and OpenCode, if you opt in, it can run it for you at the right time automatically. Codex CLI and Grok are hint-only: nothing outside their sessions can trigger `/compact`.
 
 Judgment is two one-sentence Jev questions in one request (is the unit finished; is this hands-on work or coordination), composed in code into one score. The hint floor is 0.90 while the context is mostly empty (through about 10%) and relaxes toward 0.50 by about 90% full - a wrong hint costs most when there is still room. "Full" means the point where the host compacts: on Claude Code that is its auto-compact threshold when enabled, elsewhere the model's window. If you would rather compact well before that (long contexts cost more every turn), set a context budget: the floor then relaxes as the context approaches the smaller of your budget and that point. Automatic mode is the same gate, plus a first-use confirmation.
 
 ## Quick Start
 
-Prerequisites: Node 22+ (22.18+ for Codex and Grok), and one of [Pi](https://pi.dev) 0.82.0 or newer (verified on **0.85.1**), Claude Code 2.1.274 or newer (verified on **2.1.275**), Codex CLI 0.153.0 or newer (verified on **0.153.4**), or [Grok Build](https://docs.x.ai/build/overview) 1.0.34 or newer (verified on **1.0.34**), plus a [TypeSafe API key](https://console.typesafe.ai/settings/keys). Supply it as `TYPESAFE_API_KEY` in the launch environment or put it in the session cwd's `./.env`; Pi and Claude Code can also save it through their settings, while Codex and Grok provide an external compact-adviser CLI. Jev is TypeSafe's structured decision model; this package asks it two one-sentence classification questions and never asks it to write a summary.
+Use one of [Pi](https://pi.dev) 0.82.0 or newer (verified on **0.85.1**), Claude Code 2.1.274 or newer (verified on **2.1.275**), Codex CLI 0.153.0 or newer (verified on **0.153.4**), [Grok Build](https://docs.x.ai/build/overview) 1.0.34 or newer (verified on **1.0.34**), or the [OpenCode](https://opencode.ai/) **2.5.1** full terminal UI. The Pi and Claude Code packages require Node 22+. Codex and Grok require Node 22.18+. OpenCode runs the plugin in its bundled runtime.
+
+Supply a [TypeSafe API key](https://console.typesafe.ai/settings/keys) as `TYPESAFE_API_KEY` in the launch environment or in the session cwd's `./.env`. Pi and Claude Code can also save it through their settings. Codex and Grok provide an external compact-adviser CLI, and OpenCode reads the user settings file shown below. Jev is TypeSafe's structured decision model. This package asks it two one-sentence classification questions.
 
 Installing the package is consent to send eligible checkpoint context to TypeSafe when a key is available and the other product gates pass. With `TYPESAFE_BASE` set, that context and the key go to that base instead.
 
@@ -106,6 +108,40 @@ Then paste the `[ui.status_line]` block `install` printed into the config.toml p
 
 On Grok, save the TypeSafe key as `TYPESAFE_API_KEY` or a cwd `.env`, or with the CLI `key` command from a shell outside Grok. Do not type secrets after a Grok slash command; Grok appends those words to the model.
 
+### OpenCode
+
+Use the full OpenCode **2.5.1** TUI with a local server (the default or `--standalone`). The adviser shows one toast in the active root session without adding anything to its messages.
+
+Keep `packages/opencode-plugin/` from a pinned checkout at a stable absolute path. OpenCode loads its `tui.ts` entrypoint and sibling `lib/` files directly. There is no build, dependency install, or npm publication required. Choose one installation method:
+
+- Symlink the package directory into the user plugin directory:
+
+  ```sh
+  config="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+  mkdir -p "$config/plugins"
+  ln -s /absolute/path/to/compact-adviser/packages/opencode-plugin "$config/plugins/compact-adviser"
+  ```
+
+- Add the absolute package directory to the `plugins` array in `~/.config/opencode/cli.json` (or the equivalent under `XDG_CONFIG_HOME`), keeping any existing entries:
+
+  ```json
+  { "plugins": ["/absolute/path/to/compact-adviser/packages/opencode-plugin"] }
+  ```
+
+OpenCode 2.5.1 requires a package directory for TUI plugins, including when using a symlink. The configuration field is `plugins` in `cli.json`. Remove the symlink or array entry to uninstall.
+
+The key precedence is launch `TYPESAFE_API_KEY`, saved key, then the current session directory's `./.env`. To save a key, create a user-only (mode `0600`) file at `~/.config/opencode/compact-adviser/settings.json` or the equivalent under `XDG_CONFIG_HOME`:
+
+```json
+{ "version": 1, "typesafeApiKey": "YOUR_TYPESAFE_KEY" }
+```
+
+The same file accepts `"mode": "off"`, a positive integer `minContextTokens` (default 40000), a positive integer `contextBudgetTokens` (default 0, meaning the model window), `"logRequests": true` (default false), and a serialized judge `profile`. Optional logs sit next to settings. Keep the key and preferences in this user file, outside project and plugin configuration.
+
+Hints are the default. Run `/compact-adviser-auto` and confirm in the TUI to let the adviser queue OpenCode's native, lossy compaction for that session. `/compact-adviser-hint` restores hints, and `/compact-adviser-snooze` skips the next three completed exchanges. Auto consent, snooze, and cooldown counters live in the TUI process. A retained compaction summary restarts the cooldown when the session is reopened.
+
+The adviser skips background tabs, subagents, interrupted or failed turns, pending permissions and forms, queued input, and sessions with staged reverts. `opencode run`, `opencode serve`, `opencode mini`, GUI clients and TUIs connected by `--server` are outside this integration. Judgment reads at most 200 recent session records, taking visible conversation after the latest retained summary. Hidden reasoning and attachment contents are excluded. Usage comes from the last completed assistant step and its model's window, with the strictest score floor when the window is unknown. OpenCode queues automatic compaction without interrupting running work.
+
 ## If it does nothing
 
 | Symptom | Cause |
@@ -161,11 +197,11 @@ settled turn
  hint: run /compact     or, with explicit auto, native compaction
 ```
 
-Automatic compaction is available on Pi and Claude Code. On Codex the same judgment only ever
+Automatic compaction is available on Pi, Claude Code, and OpenCode. On Codex the same judgment
 produces the hint, as a `↳ Hook ·` line in the scrollback. On Grok the two halves are separate
 processes: a `Stop` hook judges and records a verdict, and the `[ui.status_line]` script reads
 that verdict and paints the hint. The Grok hook always allows the stop and prints nothing, so a
-hint can never be fed back to the model.
+hint can never be fed back to the model. OpenCode listens for a successful execution to reach idle and displays a TUI toast or queues native compaction after in-session consent.
 
 On Claude Code, an optional `beforeCompactPrompt` setting (empty by default; set it in `/config`)
 runs one turn before that automatic compaction, and only after auto mode is confirmed. Set it to
@@ -176,7 +212,7 @@ send your own prompt or run a command in between, or that turn is interrupted, e
 finish within 5 minutes, nothing is compacted. If the turn itself still ended cleanly, the setting
 is not run again for 10 minutes or until a compaction, whichever comes first: the next checkpoint
 that qualifies in that time compacts directly. Hint mode, off, and an empty setting are unchanged.
-Pi, Codex, and Grok do not have this setting.
+This setting applies to Claude Code only.
 
 ## Usage
 
